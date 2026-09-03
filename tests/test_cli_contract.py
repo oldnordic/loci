@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import subprocess
 import tomllib
 from pathlib import Path
@@ -75,6 +76,76 @@ def test_index_neighborhood_and_history_share_one_sqlite_contract(tmp_path: Path
     history_payload = json.loads(history.stdout)
     assert history_payload["path"] == "calc.py"
     assert history_payload["commits"][0]["message"] == "add calc room"
+
+
+def test_index_rust_symbols_and_call_references_are_neighborhood_queryable(tmp_path: Path) -> None:
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "loci@example.test"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "Loci Test"], cwd=tmp_path, check=True)
+    src = tmp_path / "lib.rs"
+    src.write_text(
+        "struct Counter { value: i32 }\n\n"
+        "impl Counter {\n"
+        "    fn new() -> Self {\n"
+        "        let value = seed();\n"
+        "        Counter { value }\n"
+        "    }\n"
+        "}\n\n"
+        "fn seed() -> i32 {\n"
+        "    1\n"
+        "}\n\n"
+        "fn build() -> Counter {\n"
+        "    Counter::new()\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", "lib.rs"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "-m", "add rust rooms"], cwd=tmp_path, check=True)
+
+    db_path = tmp_path / "loci.db"
+    index = run_loci(tmp_path, "--db", str(db_path), "--root", str(tmp_path), "index", str(tmp_path))
+    assert index.returncode == 0, index.stderr
+    assert "Indexed 1 files" in index.stdout, index.stdout
+
+    neighborhood = run_loci(
+        tmp_path,
+        "--db",
+        str(db_path),
+        "--output",
+        "json",
+        "neighborhood",
+        "seed",
+    )
+    assert neighborhood.returncode == 0, neighborhood.stderr
+    payload = json.loads(neighborhood.stdout)
+    assert payload["center"]["name"] == "seed"
+    assert any(node["name"] == "new" for node in payload["neighbors"])
+
+
+def test_index_counts_python_rust_and_go_files_in_one_repo(tmp_path: Path) -> None:
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "loci@example.test"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "Loci Test"], cwd=tmp_path, check=True)
+    (tmp_path / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    (tmp_path / "lib.rs").write_text("struct Counter { value: i32 }\nfn seed() -> i32 { 1 }\n", encoding="utf-8")
+    (tmp_path / "main.go").write_text(
+        "package main\n\ntype Person struct { Name string }\nfunc main() {}\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", "calc.py", "lib.rs", "main.go"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "-m", "add mixed rooms"], cwd=tmp_path, check=True)
+
+    db_path = tmp_path / "loci.db"
+    index = run_loci(tmp_path, "--db", str(db_path), "--root", str(tmp_path), "index", str(tmp_path))
+    assert index.returncode == 0, index.stderr
+
+    conn = sqlite3.connect(db_path)
+    rows = conn.execute(
+        "SELECT language, count(*) FROM loci_files GROUP BY language ORDER BY language"
+    ).fetchall()
+    conn.close()
+    assert rows == [("go", 1), ("python", 1), ("rust", 1)]
+    assert "Indexed 3 files" in index.stdout, index.stdout
 
 
 def test_index_skips_nested_worktrees_and_build_dirs(tmp_path: Path) -> None:
