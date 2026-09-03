@@ -9,7 +9,19 @@ from pathlib import Path
 
 from loci.palace.db import open_db, set_root_path
 
-SKIP_DIRS = {".git", ".venv", "__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache"}
+SKIP_DIRS = {
+    ".git",
+    ".venv",
+    "__pycache__",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".mypy_cache",
+    ".worktrees",
+    "target",
+    "node_modules",
+    "dist",
+    "build",
+}
 
 
 @dataclass(frozen=True)

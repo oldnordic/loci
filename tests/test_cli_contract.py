@@ -77,6 +77,30 @@ def test_index_neighborhood_and_history_share_one_sqlite_contract(tmp_path: Path
     assert history_payload["commits"][0]["message"] == "add calc room"
 
 
+def test_index_skips_nested_worktrees_and_build_dirs(tmp_path: Path) -> None:
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "loci@example.test"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "Loci Test"], cwd=tmp_path, check=True)
+    (tmp_path / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    subprocess.run(["git", "add", "calc.py"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "-m", "add calc room"], cwd=tmp_path, check=True)
+
+    # A stray .py file sitting inside a nested worktree or build dir must not
+    # be counted as a real room -- it's a duplicate/stale copy of whatever the
+    # primary tree already has, not a distinct file to index.
+    worktree_copy = tmp_path / ".worktrees" / "other-branch"
+    worktree_copy.mkdir(parents=True)
+    (worktree_copy / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    build_copy = tmp_path / "target" / "generated.py"
+    build_copy.parent.mkdir(parents=True)
+    build_copy.write_text("def generated():\n    pass\n", encoding="utf-8")
+
+    db_path = tmp_path / "loci.db"
+    index = run_loci(tmp_path, "--db", str(db_path), "index", str(tmp_path))
+    assert index.returncode == 0, index.stderr
+    assert "Indexed 1 files" in index.stdout, index.stdout
+
+
 def test_raw_read_is_a_receipted_exception_not_a_cli_verb(tmp_path: Path) -> None:
     result = run_loci(tmp_path, "read", "calc.py")
 
