@@ -1,0 +1,36 @@
+name: ci
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "latest"
+
+      - name: Install Python
+        run: uv python install 3.13
+
+      - name: Sync dependencies
+        run: uv sync --extra dev
+
+      # Same four gates as .githooks/pre-commit and .githooks/pre-push --
+      # CI must not be weaker than what already blocks a local commit/push.
+      - name: Enforcement
+        run: uv run python -m loci.enforcement
+
+      - name: Tests
+        run: uv run --extra dev python -m pytest
+
+      - name: Lint
+        run: uv run --extra dev ruff check .
+
+      - name: Type check
+        run: uv run --extra dev mypy src/loci
