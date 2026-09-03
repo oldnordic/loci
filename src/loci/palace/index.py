@@ -30,6 +30,7 @@ class IndexStats:
     symbols: int
     references: int
     commits: int
+    skipped: tuple[str, ...] = ()
 
 
 def index_project(root: Path | str, db_path: Path | str) -> IndexStats:
@@ -44,11 +45,20 @@ def index_project(root: Path | str, db_path: Path | str) -> IndexStats:
 
     symbols = 0
     references = 0
+    skipped: list[str] = []
     for file_path in _python_files(root_path):
         rel = file_path.relative_to(root_path).as_posix()
         text = file_path.read_text(encoding="utf-8", errors="replace")
+        try:
+            parsed = ast.parse(text, filename=rel)
+        except SyntaxError:
+            # A single malformed file (scratch script, broken prototype) must
+            # not take down the whole index -- skip it and keep going. Found
+            # via real-world testing against magellan's own
+            # .internal/python-prototype/test_graph.py (a real syntax error).
+            skipped.append(rel)
+            continue
         file_id = _insert_file(conn, rel, text)
-        parsed = ast.parse(text, filename=rel)
         for node in ast.walk(parsed):
             if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
                 symbol_id = _insert_symbol(conn, file_id, node, _kind(node), _signature(node))
@@ -66,11 +76,13 @@ def index_project(root: Path | str, db_path: Path | str) -> IndexStats:
     commits = _index_git_history(conn, root_path)
     conn.commit()
     conn.close()
+    total_files = len(list(_python_files(root_path)))
     return IndexStats(
-        files=len(list(_python_files(root_path))),
+        files=total_files - len(skipped),
         symbols=symbols,
         references=references,
         commits=commits,
+        skipped=tuple(skipped),
     )
 
 

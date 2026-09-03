@@ -58,6 +58,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "symbols": stats.symbols,
                     "references": stats.references,
                     "commits": stats.commits,
+                    "skipped": list(stats.skipped),
                 },
                 "receipt": {"db": str(db_path), "root": str(Path(args.path).resolve())},
             },
@@ -98,6 +99,11 @@ def _emit(payload: dict[str, Any], output: str) -> None:
             f"Indexed {stats['files']} files, {stats['symbols']} rooms, "
             f"{stats['references']} references, {stats['commits']} commits"
         )
+        skipped = stats.get("skipped") or ()
+        if skipped:
+            print(f"Skipped {len(skipped)} file(s) with syntax errors:")
+            for path in skipped:
+                print(f"  - {path}")
         return
     if "center" in payload:
         center = payload["center"]

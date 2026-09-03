@@ -101,6 +101,26 @@ def test_index_skips_nested_worktrees_and_build_dirs(tmp_path: Path) -> None:
     assert "Indexed 1 files" in index.stdout, index.stdout
 
 
+def test_index_skips_malformed_python_file_instead_of_crashing(tmp_path: Path) -> None:
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "loci@example.test"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "Loci Test"], cwd=tmp_path, check=True)
+    (tmp_path / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    # Real, found-by-testing failure shape: a broken scratch/prototype file
+    # with a genuine syntax error (magellan's own
+    # .internal/python-prototype/test_graph.py) must not take down the whole
+    # index -- it gets skipped and reported, not a crash with zero output.
+    (tmp_path / "broken.py").write_text("from x import a,from x import b\n", encoding="utf-8")
+    subprocess.run(["git", "add", "calc.py", "broken.py"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "-m", "add calc and broken"], cwd=tmp_path, check=True)
+
+    db_path = tmp_path / "loci.db"
+    index = run_loci(tmp_path, "--db", str(db_path), "index", str(tmp_path))
+    assert index.returncode == 0, index.stderr
+    assert "Indexed 1 files" in index.stdout, index.stdout
+    assert "broken.py" in index.stdout, index.stdout
+
+
 def test_raw_read_is_a_receipted_exception_not_a_cli_verb(tmp_path: Path) -> None:
     result = run_loci(tmp_path, "read", "calc.py")
 
