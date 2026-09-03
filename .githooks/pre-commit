@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+uv run python -m loci.enforcement
+uv run python -m pytest
+uv run ruff check .
+uv run mypy src/loci

@@ -1,0 +1,85 @@
+from __future__ import annotations
+
+import json
+import subprocess
+import tomllib
+from pathlib import Path
+
+
+def run_loci(tmp_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["uv", "run", "--extra", "dev", "python", "-m", "loci", *args],
+        cwd=Path.cwd(),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+
+def test_cli_exposes_only_three_verbs(tmp_path: Path) -> None:
+    result = run_loci(tmp_path, "--help")
+
+    assert result.returncode == 0
+    help_text = result.stdout
+    assert "{index,neighborhood,history}" in help_text
+    for forbidden in ("read", "symbols", "context", "callers", "callees", "impact", "affected"):
+        assert forbidden not in help_text
+
+
+def test_project_does_not_define_generated_console_script() -> None:
+    pyproject = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+
+    assert "scripts" not in pyproject["project"]
+
+
+def test_index_neighborhood_and_history_share_one_sqlite_contract(tmp_path: Path) -> None:
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "loci@example.test"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "Loci Test"], cwd=tmp_path, check=True)
+    src = tmp_path / "calc.py"
+    src.write_text(
+        "def add(a, b):\n"
+        "    return a + b\n\n"
+        "def total(xs):\n"
+        "    acc = 0\n"
+        "    for x in xs:\n"
+        "        acc = add(acc, x)\n"
+        "    return acc\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", "calc.py"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "-m", "add calc room"], cwd=tmp_path, check=True)
+
+    db_path = tmp_path / "loci.db"
+    index = run_loci(tmp_path, "--db", str(db_path), "--root", str(tmp_path), "index", str(tmp_path))
+    assert index.returncode == 0, index.stderr
+
+    neighborhood = run_loci(
+        tmp_path,
+        "--db",
+        str(db_path),
+        "--output",
+        "json",
+        "neighborhood",
+        "add",
+    )
+    assert neighborhood.returncode == 0, neighborhood.stderr
+    payload = json.loads(neighborhood.stdout)
+    assert payload["query"] == "add"
+    assert payload["center"]["name"] == "add"
+    assert any(node["name"] == "total" for node in payload["neighbors"])
+    assert payload["receipt"]["db"] == str(db_path)
+
+    history = run_loci(tmp_path, "--db", str(db_path), "--output", "json", "history", "calc.py")
+    assert history.returncode == 0, history.stderr
+    history_payload = json.loads(history.stdout)
+    assert history_payload["path"] == "calc.py"
+    assert history_payload["commits"][0]["message"] == "add calc room"
+
+
+def test_raw_read_is_a_receipted_exception_not_a_cli_verb(tmp_path: Path) -> None:
+    result = run_loci(tmp_path, "read", "calc.py")
+
+    assert result.returncode == 2
+    assert "unknown verb" in result.stderr
+    assert "receipted exception" in result.stderr
