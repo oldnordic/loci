@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 from loci import __version__
-from loci.palace.db import get_root_path, open_db
+from loci.palace.db import get_root_path, open_db, record_router_event
 from loci.palace.graph import neighborhood
 from loci.palace.history import path_history
 from loci.palace.index import index_project
@@ -50,7 +50,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     root = Path(args.root).resolve()
 
     if args.verb == "index":
-        stats = index_project(Path(args.path), db_path)
+        index_root = Path(args.path).resolve()
+        stats = index_project(index_root, db_path)
+        conn = open_db(db_path)
+        event_id = record_router_event(
+            conn,
+            command="index",
+            query=str(index_root),
+            root_path=index_root,
+            db_path=db_path,
+            selected_file=str(index_root),
+            result_count=stats.files,
+            exit_code=0,
+            reward=1.0,
+        )
+        conn.close()
         _emit(
             {
                 "indexed": {
@@ -60,7 +74,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "commits": stats.commits,
                     "skipped": list(stats.skipped),
                 },
-                "receipt": {"db": str(db_path), "root": str(Path(args.path).resolve())},
+                "receipt": {"db": str(db_path), "root": str(index_root), "event_id": event_id},
             },
             args.output,
         )
@@ -68,21 +82,64 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.verb == "neighborhood":
         try:
-            _emit(neighborhood(db_path, args.symbol), args.output)
+            payload = neighborhood(db_path, args.symbol)
+            center = payload["center"]
+            event_root = _event_root(root, db_path, args.root)
+            conn = open_db(db_path)
+            event_id = record_router_event(
+                conn,
+                command="neighborhood",
+                query=args.symbol,
+                root_path=event_root,
+                db_path=db_path,
+                selected_symbol=str(center["name"]),
+                selected_file=str(center["file"]),
+                result_count=len(payload["neighbors"]),
+                exit_code=0,
+                reward=1.0,
+            )
+            conn.close()
+            payload["receipt"]["event_id"] = event_id
+            payload["receipt"]["root"] = str(event_root)
+            payload["receipt"]["result_count"] = len(payload["neighbors"])
+            _emit(payload, args.output)
             return 0
         except LookupError:
+            event_root = _event_root(root, db_path, args.root)
+            conn = open_db(db_path)
+            record_router_event(
+                conn,
+                command="neighborhood",
+                query=args.symbol,
+                root_path=event_root,
+                db_path=db_path,
+                exit_code=1,
+                reward=-1.0,
+                reason="symbol not found",
+            )
+            conn.close()
             print(f"symbol not found: {args.symbol}", file=sys.stderr)
             return 1
 
     if args.verb == "history":
-        history_root = root
-        if args.root == "." and db_path.exists():
-            conn = open_db(db_path)
-            stored_root = get_root_path(conn)
-            conn.close()
-            if stored_root:
-                history_root = Path(stored_root)
-        _emit(path_history(history_root, args.path), args.output)
+        history_root = _event_root(root, db_path, args.root)
+        payload = path_history(history_root, args.path)
+        conn = open_db(db_path)
+        event_id = record_router_event(
+            conn,
+            command="history",
+            query=args.path,
+            root_path=history_root,
+            db_path=db_path,
+            selected_file=args.path,
+            result_count=len(payload["commits"]),
+            exit_code=0,
+            reward=1.0 if payload["commits"] else 0.0,
+        )
+        conn.close()
+        payload["receipt"]["event_id"] = event_id
+        payload["receipt"]["result_count"] = len(payload["commits"])
+        _emit(payload, args.output)
         return 0
 
     parser.print_help()
@@ -114,6 +171,15 @@ def _emit(payload: dict[str, Any], output: str) -> None:
     if "commits" in payload:
         for commit in payload["commits"]:
             print(f"{commit['hash'][:12]} {commit['date']} {commit['message']}")
+
+
+def _event_root(root: Path, db_path: Path, root_arg: str) -> Path:
+    if root_arg != "." or not db_path.exists():
+        return root
+    conn = open_db(db_path)
+    stored_root = get_root_path(conn)
+    conn.close()
+    return Path(stored_root) if stored_root else root
 
 
 if __name__ == "__main__":

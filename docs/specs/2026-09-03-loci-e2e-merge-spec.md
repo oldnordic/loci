@@ -27,11 +27,14 @@ Do not modify those projects during the merge. Their current working trees conta
 
 ## Data Contract
 
-The database is one SQLite file. Default location:
+Each repository uses its own SQLite file. The CLI default is `.loci/loci.db`,
+which is local to the current repository when run from the repository root.
+Shared agent invocations must pass an explicit per-repository path:
 
-`~/.magellan/loci/loci.db`
+`~/.magellan/loci/<repo-name>.db`
 
-Test and local invocations may pass `--db <path>`.
+Do not index multiple repositories into the same database. Test and local
+invocations may pass `--db <path>` to make the repository boundary explicit.
 
 Required persisted concepts:
 
@@ -41,7 +44,7 @@ Required persisted concepts:
 - Imports: file path, module name, imported name, source line.
 - Commit nodes: hash, date, author, subject, parent hashes.
 - Change edges: commit hash to file path, and commit hash to symbol identity when the symbol exists in that indexed revision.
-- Receipts: command name, arguments digest, database path, root path, started timestamp, ended timestamp, exit code, row counts, and refusal reason when a command is rejected.
+- Router events: command name, query, database path, root path, selected symbol, selected file, result count, exit code, reward, and refusal reason when a command is rejected.
 
 ## Index Behavior
 
