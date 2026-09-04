@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import re
 import sqlite3
 import subprocess
@@ -12,6 +11,7 @@ from typing import Any
 from tree_sitter import Node
 from tree_sitter_language_pack import get_parser
 
+from loci.palace.content import content_hash
 from loci.palace.db import open_db, set_root_path
 
 SKIP_DIRS = {
@@ -157,7 +157,7 @@ def _source_files(root: Path) -> list[SourceFile]:
 
 
 def _insert_file(conn: sqlite3.Connection, rel: str, language: str, text: str) -> int:
-    digest = hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()
+    digest = content_hash(text)
     line_count = text.count("\n") + (0 if text.endswith("\n") else 1)
     cur = conn.execute(
         """

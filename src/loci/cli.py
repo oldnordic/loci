@@ -169,6 +169,16 @@ def _emit(payload: dict[str, Any], output: str) -> None:
             print(f"- {node['name']} {node['file']}:{node['lines'][0]}")
         coverage = payload.get("coverage")
         if coverage:
+            if coverage.get("index_possibly_stale"):
+                freshness = coverage["freshness"]
+                changed = freshness["stale_files"]
+                missing = freshness["missing_files"]
+                affected = [*changed, *missing]
+                print(
+                    f"Warning: {len(affected)} file(s) changed since indexing: "
+                    f"{', '.join(affected)}",
+                    file=sys.stderr,
+                )
             print(
                 f"Coverage: {coverage['match_mode']}; "
                 f"possible collisions: {coverage['possible_collisions']}"

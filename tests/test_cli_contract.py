@@ -4,7 +4,10 @@ import json
 import sqlite3
 import subprocess
 import tomllib
+from contextlib import suppress
 from pathlib import Path
+
+from loci.palace.graph import neighborhood as graph_neighborhood
 
 
 def run_loci(tmp_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -180,6 +183,167 @@ def test_neighborhood_marks_only_bash_entries_with_lower_language_confidence(tmp
             "note": "bash extraction uses a line-scanner fallback rather than full tree-walking",
         }
     ]
+
+
+def test_neighborhood_reports_file_changed_since_indexing(tmp_path: Path) -> None:
+    src = tmp_path / "mod.py"
+    src.write_text(
+        "def target():\n"
+        "    return 1\n\n"
+        "def caller():\n"
+        "    return target()\n",
+        encoding="utf-8",
+    )
+
+    db_path = tmp_path / "loci.db"
+    index = run_loci(tmp_path, "--db", str(db_path), "--root", str(tmp_path), "index", str(tmp_path))
+    assert index.returncode == 0, index.stderr
+
+    src.write_text(
+        "def target():\n"
+        "    return 2\n\n"
+        "def caller():\n"
+        "    return target()\n",
+        encoding="utf-8",
+    )
+
+    result = run_loci(
+        tmp_path,
+        "--db",
+        str(db_path),
+        "--output",
+        "json",
+        "neighborhood",
+        "target",
+    )
+
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["coverage"]["index_possibly_stale"] is True
+    assert payload["coverage"]["freshness"]["stale_files"] == ["mod.py"]
+    assert payload["coverage"]["freshness"]["missing_files"] == []
+    assert payload["coverage"]["freshness"]["checked_at"].endswith("+00:00")
+
+
+def test_neighborhood_reports_file_deleted_since_indexing(tmp_path: Path) -> None:
+    src = tmp_path / "mod.py"
+    src.write_text(
+        "def target():\n"
+        "    return 1\n",
+        encoding="utf-8",
+    )
+
+    db_path = tmp_path / "loci.db"
+    index = run_loci(tmp_path, "--db", str(db_path), "--root", str(tmp_path), "index", str(tmp_path))
+    assert index.returncode == 0, index.stderr
+
+    src.unlink()
+
+    result = run_loci(
+        tmp_path,
+        "--db",
+        str(db_path),
+        "--output",
+        "json",
+        "neighborhood",
+        "target",
+    )
+
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["coverage"]["index_possibly_stale"] is True
+    assert payload["coverage"]["freshness"]["stale_files"] == []
+    assert payload["coverage"]["freshness"]["missing_files"] == ["mod.py"]
+
+
+def test_neighborhood_reports_clean_freshness_when_files_match_index(tmp_path: Path) -> None:
+    (tmp_path / "mod.py").write_text(
+        "def target():\n"
+        "    return 1\n\n"
+        "def caller():\n"
+        "    return target()\n",
+        encoding="utf-8",
+    )
+
+    db_path = tmp_path / "loci.db"
+    index = run_loci(tmp_path, "--db", str(db_path), "--root", str(tmp_path), "index", str(tmp_path))
+    assert index.returncode == 0, index.stderr
+
+    result = run_loci(
+        tmp_path,
+        "--db",
+        str(db_path),
+        "--output",
+        "json",
+        "neighborhood",
+        "target",
+    )
+
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["coverage"]["index_possibly_stale"] is False
+    assert payload["coverage"]["freshness"]["stale_files"] == []
+    assert payload["coverage"]["freshness"]["missing_files"] == []
+
+
+def test_neighborhood_freshness_check_reads_only_files_in_result(tmp_path: Path, monkeypatch) -> None:
+    (tmp_path / "used.py").write_text(
+        "def target():\n"
+        "    return 1\n\n"
+        "def caller():\n"
+        "    return target()\n",
+        encoding="utf-8",
+    )
+    for index in range(50):
+        (tmp_path / f"unrelated_{index}.py").write_text(
+            f"def unrelated_{index}():\n"
+            f"    return {index}\n",
+            encoding="utf-8",
+        )
+
+    db_path = tmp_path / "loci.db"
+    index = run_loci(tmp_path, "--db", str(db_path), "--root", str(tmp_path), "index", str(tmp_path))
+    assert index.returncode == 0, index.stderr
+
+    original_read_text = Path.read_text
+    reads: list[str] = []
+
+    def tracking_read_text(self: Path, *args, **kwargs) -> str:
+        with suppress(ValueError):
+            reads.append(self.resolve().relative_to(tmp_path).as_posix())
+        return original_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", tracking_read_text)
+
+    payload = graph_neighborhood(db_path, "target")
+
+    involved_files = {payload["center"]["file"], *(node["file"] for node in payload["neighbors"])}
+    assert set(reads) == involved_files
+    assert not any(path.startswith("unrelated_") for path in reads)
+
+
+def test_neighborhood_human_output_warns_when_index_is_stale(tmp_path: Path) -> None:
+    src = tmp_path / "mod.py"
+    src.write_text(
+        "def target():\n"
+        "    return 1\n",
+        encoding="utf-8",
+    )
+
+    db_path = tmp_path / "loci.db"
+    index = run_loci(tmp_path, "--db", str(db_path), "--root", str(tmp_path), "index", str(tmp_path))
+    assert index.returncode == 0, index.stderr
+
+    src.write_text(
+        "def target():\n"
+        "    return 2\n",
+        encoding="utf-8",
+    )
+
+    result = run_loci(tmp_path, "--db", str(db_path), "neighborhood", "target")
+
+    assert result.returncode == 0, result.stderr
+    assert "file(s) changed since indexing: mod.py" in result.stderr
 
 
 def test_index_rust_symbols_and_call_references_are_neighborhood_queryable(tmp_path: Path) -> None:
