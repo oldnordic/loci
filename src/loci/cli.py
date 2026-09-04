@@ -167,6 +167,23 @@ def _emit(payload: dict[str, Any], output: str) -> None:
         print(f"{center['name']} {center['file']}:{center['lines'][0]}")
         for node in payload["neighbors"]:
             print(f"- {node['name']} {node['file']}:{node['lines'][0]}")
+        coverage = payload.get("coverage")
+        if coverage:
+            print(
+                f"Coverage: {coverage['match_mode']}; "
+                f"possible collisions: {coverage['possible_collisions']}"
+            )
+            print("Known blind spots:")
+            for spot in coverage["known_blind_spots"]:
+                print(f"- {spot}")
+            language_confidence = coverage.get("language_confidence") or ()
+            if language_confidence:
+                print("Language confidence:")
+                for entry in language_confidence:
+                    print(
+                        f"- {entry['role']} {entry['name']} {entry['file']}: "
+                        f"{entry['confidence']} ({entry['note']})"
+                    )
         return
     if "commits" in payload:
         for commit in payload["commits"]:

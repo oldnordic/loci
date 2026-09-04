@@ -78,6 +78,110 @@ def test_index_neighborhood_and_history_share_one_sqlite_contract(tmp_path: Path
     assert history_payload["commits"][0]["message"] == "add calc room"
 
 
+def test_neighborhood_reports_name_collision_coverage_honestly(tmp_path: Path) -> None:
+    (tmp_path / "alpha.py").write_text(
+        "def shared():\n"
+        "    return 1\n\n"
+        "def caller_alpha():\n"
+        "    return shared()\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "beta.py").write_text(
+        "def shared():\n"
+        "    return 2\n\n"
+        "def caller_beta():\n"
+        "    return shared()\n",
+        encoding="utf-8",
+    )
+
+    db_path = tmp_path / "loci.db"
+    index = run_loci(tmp_path, "--db", str(db_path), "--root", str(tmp_path), "index", str(tmp_path))
+    assert index.returncode == 0, index.stderr
+
+    neighborhood = run_loci(
+        tmp_path,
+        "--db",
+        str(db_path),
+        "--output",
+        "json",
+        "neighborhood",
+        "shared",
+    )
+    assert neighborhood.returncode == 0, neighborhood.stderr
+    payload = json.loads(neighborhood.stdout)
+
+    coverage = payload["coverage"]
+    assert coverage["match_mode"] == "name-based"
+    assert coverage["possible_collisions"] == 2
+    assert coverage["known_blind_spots"]
+    assert any("dynamic" in spot for spot in coverage["known_blind_spots"])
+    assert any("name-based" in spot for spot in coverage["known_blind_spots"])
+    neighbor_files = {node["file"] for node in payload["neighbors"]}
+    assert {"alpha.py", "beta.py"} <= neighbor_files
+
+
+def test_neighborhood_human_output_includes_coverage_honesty(tmp_path: Path) -> None:
+    (tmp_path / "mod.py").write_text(
+        "def shared():\n"
+        "    return 1\n\n"
+        "def caller():\n"
+        "    return shared()\n",
+        encoding="utf-8",
+    )
+
+    db_path = tmp_path / "loci.db"
+    index = run_loci(tmp_path, "--db", str(db_path), "--root", str(tmp_path), "index", str(tmp_path))
+    assert index.returncode == 0, index.stderr
+
+    neighborhood = run_loci(tmp_path, "--db", str(db_path), "neighborhood", "shared")
+
+    assert neighborhood.returncode == 0, neighborhood.stderr
+    assert "Coverage: name-based" in neighborhood.stdout
+    assert "Known blind spots:" in neighborhood.stdout
+
+
+def test_neighborhood_marks_only_bash_entries_with_lower_language_confidence(tmp_path: Path) -> None:
+    (tmp_path / "pipeline.py").write_text(
+        "def shared():\n"
+        "    return 1\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "tasks.sh").write_text(
+        "run_task() {\n"
+        "  shared\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    db_path = tmp_path / "loci.db"
+    index = run_loci(tmp_path, "--db", str(db_path), "--root", str(tmp_path), "index", str(tmp_path))
+    assert index.returncode == 0, index.stderr
+
+    neighborhood = run_loci(
+        tmp_path,
+        "--db",
+        str(db_path),
+        "--output",
+        "json",
+        "neighborhood",
+        "shared",
+    )
+    assert neighborhood.returncode == 0, neighborhood.stderr
+    payload = json.loads(neighborhood.stdout)
+
+    confidence = payload["coverage"]["language_confidence"]
+    assert confidence == [
+        {
+            "role": "neighbor",
+            "name": "run_task",
+            "file": "tasks.sh",
+            "language": "bash",
+            "confidence": "lower",
+            "note": "bash extraction uses a line-scanner fallback rather than full tree-walking",
+        }
+    ]
+
+
 def test_index_rust_symbols_and_call_references_are_neighborhood_queryable(tmp_path: Path) -> None:
     subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
     subprocess.run(["git", "config", "user.email", "loci@example.test"], cwd=tmp_path, check=True)
